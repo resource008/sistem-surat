@@ -8,6 +8,7 @@ on:
 jobs:
   # 1. Build & Push Image ke Docker Hub (Dijalankan di Cloud GitHub)
   build-and-push:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
