@@ -1,3 +1,4 @@
+
 name: Staging Deployment
 
 on:
@@ -6,77 +7,135 @@ on:
       - staging
 
 jobs:
-  # 1. Build & Push Image ke Docker Hub (Dijalankan di Cloud GitHub)
-  build-and-push:
-    needs: validate
+  # 1. Validasi kode
+  validate:
+    name: Validasi Code
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sistem_surat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sistem_surat_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sistem_surat_test
+      BETTER_AUTH_SECRET: ci-only-secret-change-me-32-chars
+      BETTER_AUTH_URL: http://localhost:3001
+      NEXT_TELEMETRY_DISABLED: "1"
+
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Check ESLint
+        run: npm run lint
+
+      - name: Check TypeScript
+        run: npx tsc --noEmit
+
+      - name: Build Next.js
+        run: npm run build
+
+  # 2. Build dan Push Docker Image
+  build-and-push:
+    name: Build and Push Docker Image
+    needs: validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to Docker Hub
+      - name: Login Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push Docker image
+      - name: Build and Push Image
         uses: docker/build-push-action@v5
         with:
           context: .
           push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:staging
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:staging
+            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:${{ github.sha }}
           build-args: |
-            DATABASE_URL=${{ secrets.DATABASE_URL }}
+            DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sistem_surat_test
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # 2. Deploy Langsung dari VPS (Dijalankan oleh Runner Lokal)
+  # 3. Deploy ke VPS Staging
   deploy:
-    name: Pembaruan Container di VPS
+    name: Deploy to VPS Staging
     needs: build-and-push
     runs-on: [self-hosted, vps-staging]
+
     steps:
-      - name: Eksekusi Update Container & Prisma Migration
+      - name: Deploy Application
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
         run: |
+          set -e
+
           cd /var/www/docker-staging
 
-          # 1. Bersihkan artefak lama agar disk VPS tidak penuh
-          find "$HOME/actions-runner/_diag" -type f -mtime +7 -delete 2>/dev/null || true
-          docker container prune -f --filter "until=24h"
-          docker image prune -af --filter "until=24h"
-          docker builder prune -af --filter "until=24h"
+          # Login Docker Hub
+          echo "$DOCKERHUB_TOKEN" | docker login \
+            -u "$DOCKERHUB_USERNAME" --password-stdin
 
-          # 2. Login ke Docker Hub
-          echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
-
-          # 3. Pull image terbaru (Docker Compose otomatis membaca .env lokal VPS)
+          # Pull image berdasarkan commit SHA
           docker compose -f docker-compose.staging.yml pull
 
-          # 4. Jalankan/Update Container
+          # Update container
           docker compose -f docker-compose.staging.yml up -d
 
-          # 5. Eksekusi migrasi Prisma di dalam container web_app yang sudah berjalan
-          DATABASE_URL_VAL=$(grep '^DATABASE_URL=' .env | cut -d '=' -f2-)
+          # Jalankan Prisma migration
           for attempt in $(seq 1 30); do
-            if docker compose -f docker-compose.staging.yml exec -T -e DATABASE_URL="$DATABASE_URL_VAL" web_app npx prisma migrate deploy; then
+            if docker compose -f docker-compose.staging.yml exec -T web_app \
+              npx prisma migrate deploy; then
               break
             fi
 
             if [ "$attempt" -eq 30 ]; then
-              echo "Prisma migration failed after waiting for database readiness."
+              echo "Prisma migration failed."
               exit 1
             fi
 
-            echo "Database is not ready yet. Retrying migration in 2 seconds... ($attempt/30)"
+            echo "Waiting for database... ($attempt/30)"
             sleep 2
           done
 
-          # 6. Isi data awal yang aman dijalankan berulang
-          docker compose -f docker-compose.staging.yml exec -T -e DATABASE_URL="$DATABASE_URL_VAL" web_app npm run seed
+          # Jalankan seed
+          docker compose -f docker-compose.staging.yml exec -T web_app npm run seed
 
-          # 7. Bersihkan image lama
+          # Bersihkan dangling images
           docker image prune -f

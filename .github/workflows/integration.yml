@@ -1,11 +1,11 @@
+
 name: Validasi Code
 
 on:
   push:
     branches:
-      - staging
-      - main
       - dev
+
   pull_request:
     branches:
       - staging
@@ -16,10 +16,26 @@ jobs:
     name: Validasi Code
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sistem_surat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sistem_surat_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
-      DATABASE_URL: "postgresql://${{ secrets.POSTGRES_USER }}:${{ secrets.POSTGRES_PASSWORD }}@localhost:5432/${{ secrets.POSTGRES_DB }}"
-      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
-      BETTER_AUTH_URL: "http://localhost:3001"
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sistem_surat
+      BETTER_AUTH_SECRET: ci-only-secret-change-me-32-chars
+      BETTER_AUTH_URL: http://localhost:3001
+      NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
       - name: Checkout repository
@@ -28,23 +44,23 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: "22"
+          cache: npm
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Generate Prisma Client
         run: npx prisma generate
 
-      - name: Periksa code dengan ESLint
+      - name: Check ESLint
         run: npm run lint
 
-      - name: Periksa dengan TypeScript
+      - name: Check TypeScript
         run: npx tsc --noEmit
 
-      - name: Build aplikasi Next.js
+      - name: Build Next.js
         run: npm run build
 
-      - name: Pengecekan berhasil
-        run: echo "Semua pengecekan berhasil! Tidak ada error yang ditemukan."
+      - name: Validation successful
+        run: echo "All validation checks passed!"
