@@ -1,50 +1,146 @@
+
 name: Validasi Code
 
 on:
   push:
     branches:
-      - staging
-      - main
       - dev
+
   pull_request:
     branches:
       - staging
       - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - ready_for_review
+
+permissions:
+  contents: read
 
 jobs:
+  # ==========================================
+  # JOB 1: VALIDATE CODE
+  # ==========================================
   validate:
-    name: Validasi Code
+    name: Validate Code
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sistem_surat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sistem_surat_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
-      DATABASE_URL: "postgresql://${{ secrets.POSTGRES_USER }}:${{ secrets.POSTGRES_PASSWORD }}@localhost:5432/${{ secrets.POSTGRES_DB }}"
-      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
-      BETTER_AUTH_URL: "http://localhost:3001"
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sistem_surat_test
+      BETTER_AUTH_SECRET: ci-only-secret-change-me-32-chars
+      BETTER_AUTH_URL: http://localhost:3001
+      NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
+      # Checkout source code
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Check PR source and target branch
+      - name: Validate Pull Request Direction
+        if: github.event_name == 'pull_request'
+        env:
+          PR_SOURCE: ${{ github.event.pull_request.head.ref }}
+          PR_TARGET: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [[ "$PR_SOURCE" == "dev" && "$PR_TARGET" == "staging" ]] ||
+             [[ "$PR_SOURCE" == "staging" && "$PR_TARGET" == "main" ]]; then
+            echo "Valid PR: $PR_SOURCE -> $PR_TARGET"
+          else
+            echo "Invalid PR direction: $PR_SOURCE -> $PR_TARGET"
+            exit 1
+          fi
+
+      # Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: "22"
+          cache: npm
 
+      # Install dependencies
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
+      # Generate Prisma Client
       - name: Generate Prisma Client
         run: npx prisma generate
 
-      - name: Periksa code dengan ESLint
+      # Check ESLint
+      - name: Check ESLint
         run: npm run lint
 
-      - name: Periksa dengan TypeScript
+      # Check TypeScript
+      - name: Check TypeScript
         run: npx tsc --noEmit
 
-      - name: Build aplikasi Next.js
+      # Build Next.js
+      - name: Build Next.js
         run: npm run build
 
-      - name: Pengecekan berhasil
-        run: echo "Semua pengecekan berhasil! Tidak ada error yang ditemukan."
+      # Validation result
+      - name: Validation successful
+        run: echo "All validation checks passed!"
+
+  # ==========================================
+  # JOB 2: BUILD AND PUSH DOCKER IMAGE
+  # Only runs after a successful push to dev
+  # ==========================================
+  build-and-push:
+    name: Build and Push Docker Image
+    needs: validate
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      # Checkout source code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Setup Docker Buildx
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Login Docker Hub
+      - name: Login Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Build and push Docker image
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+
+          build-args: |
+            DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sistem_surat_build?schema=public
+
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:dev
+            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:${{ github.sha }}
+
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
