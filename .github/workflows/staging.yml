@@ -12,12 +12,11 @@ permissions:
   contents: read
 
 jobs:
-<<<<<<< HEAD
   deploy:
     name: Deploy to VPS Staging
 
-    # Hanya deploy jika PR dev -> staging berhasil di-merge
-    if: |
+    # Deploy hanya setelah PR dev -> staging berhasil di-merge
+    if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.head.ref == 'dev' &&
       github.event.pull_request.base.ref == 'staging'
@@ -27,8 +26,6 @@ jobs:
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # Mengambil SHA commit terakhir dari branch dev pada PR
       IMAGE_TAG: ${{ github.event.pull_request.head.sha }}
 
     steps:
@@ -40,11 +37,11 @@ jobs:
           # 1. Masuk ke direktori deployment
           cd /var/www/docker-staging
 
-          # 2. Pastikan konfigurasi tersedia
+          # 2. Pastikan file konfigurasi tersedia
           test -f docker-compose.staging.yml
           test -f .env
 
-          # 3. Login ke Docker Hub
+          # 3. Login Docker Hub
           printf '%s' "$DOCKERHUB_TOKEN" | \
             docker login \
               --username "$DOCKERHUB_USERNAME" \
@@ -57,149 +54,37 @@ jobs:
           # 5. Validasi konfigurasi Docker Compose
           docker compose -f docker-compose.staging.yml config --quiet
 
-          # 6. Pull image yang sudah dibangun dari branch dev
-          docker compose -f docker-compose.staging.yml pull
-
-          # 7. Update container
-          docker compose -f docker-compose.staging.yml up -d
-
-          # 8. Ambil DATABASE_URL dari .env VPS
-          DATABASE_URL_VAL=$(grep -m1 '^DATABASE_URL=' .env | cut -d '=' -f2-)
-
-          if [[ -z "$DATABASE_URL_VAL" ]]; then
-            echo "DATABASE_URL tidak ditemukan di .env"
-            exit 1
-          fi
-
-          # 9. Jalankan Prisma migration dengan retry
+          # 6. Pull image dari Docker Hub
+          # Retry untuk mengantisipasi image belum selesai di-push
           for attempt in $(seq 1 30); do
-            if docker compose -f docker-compose.staging.yml exec \
-              -T -e DATABASE_URL="$DATABASE_URL_VAL" \
-              web_app npx prisma migrate deploy; then
-
-              echo "Prisma migration berhasil."
-=======
-  # 1. Validasi kode
-  validate:
-    name: Validasi Code
-    runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: sistem_surat_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d sistem_surat_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sistem_surat_test
-      BETTER_AUTH_SECRET: ci-only-secret-change-me-32-chars
-      BETTER_AUTH_URL: http://localhost:3001
-      NEXT_TELEMETRY_DISABLED: "1"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Generate Prisma Client
-        run: npx prisma generate
-
-      - name: Check ESLint
-        run: npm run lint
-
-      - name: Check TypeScript
-        run: npx tsc --noEmit
-
-      - name: Build Next.js
-        run: npm run build
-
-  # 2. Build dan Push Docker Image
-  build-and-push:
-    name: Build and Push Docker Image
-    needs: validate
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and Push Image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:staging
-            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:${{ github.sha }}
-          build-args: |
-            DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sistem_surat_test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  # 3. Deploy ke VPS Staging
-  deploy:
-    name: Deploy to VPS Staging
-    needs: build-and-push
-    runs-on: [self-hosted, vps-staging]
-
-    steps:
-      - name: Deploy Application
-        env:
-          IMAGE_TAG: ${{ github.sha }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-
-        run: |
-          set -e
-
-          cd /var/www/docker-staging
-
-          # Login Docker Hub
-          echo "$DOCKERHUB_TOKEN" | docker login \
-            -u "$DOCKERHUB_USERNAME" --password-stdin
-
-          # Pull image berdasarkan commit SHA
-          docker compose -f docker-compose.staging.yml pull
-
-          # Update container
-          docker compose -f docker-compose.staging.yml up -d
-
-          # Jalankan Prisma migration
-          for attempt in $(seq 1 30); do
-            if docker compose -f docker-compose.staging.yml exec -T web_app \
-              npx prisma migrate deploy; then
->>>>>>> origin/dev
+            if docker compose -f docker-compose.staging.yml pull; then
+              echo "Docker image berhasil di-pull."
               break
             fi
 
             if [ "$attempt" -eq 30 ]; then
-<<<<<<< HEAD
+              echo "Gagal pull Docker image setelah 30 percobaan."
+              exit 1
+            fi
+
+            echo "Image belum tersedia. Percobaan $attempt/30..."
+            sleep 2
+          done
+
+          # 7. Update container
+          docker compose -f docker-compose.staging.yml up -d
+
+          # 8. Jalankan Prisma migration
+          # DATABASE_URL sudah disediakan oleh docker-compose
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.staging.yml exec \
+              -T web_app npx prisma migrate deploy; then
+
+              echo "Prisma migration berhasil."
+              break
+            fi
+
+            if [ "$attempt" -eq 30 ]; then
               echo "Prisma migration gagal setelah 30 percobaan."
               exit 1
             fi
@@ -208,26 +93,11 @@ jobs:
             sleep 2
           done
 
-          # 10. Jalankan seed
+          # 9. Jalankan seed
           docker compose -f docker-compose.staging.yml exec \
-            -T -e DATABASE_URL="$DATABASE_URL_VAL" \
-            web_app npm run seed
+            -T web_app npm run seed
 
-          # 11. Bersihkan dangling images
-=======
-              echo "Prisma migration failed."
-              exit 1
-            fi
-
-            echo "Waiting for database... ($attempt/30)"
-            sleep 2
-          done
-
-          # Jalankan seed
-          docker compose -f docker-compose.staging.yml exec -T web_app npm run seed
-
-          # Bersihkan dangling images
->>>>>>> origin/dev
+          # 10. Bersihkan dangling images
           docker image prune -f
 
           echo "Staging deployment berhasil!"
