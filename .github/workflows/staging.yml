@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 jobs:
+<<<<<<< HEAD
   deploy:
     name: Deploy to VPS Staging
 
@@ -77,10 +78,128 @@ jobs:
               web_app npx prisma migrate deploy; then
 
               echo "Prisma migration berhasil."
+=======
+  # 1. Validasi kode
+  validate:
+    name: Validasi Code
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sistem_surat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sistem_surat_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sistem_surat_test
+      BETTER_AUTH_SECRET: ci-only-secret-change-me-32-chars
+      BETTER_AUTH_URL: http://localhost:3001
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Check ESLint
+        run: npm run lint
+
+      - name: Check TypeScript
+        run: npx tsc --noEmit
+
+      - name: Build Next.js
+        run: npm run build
+
+  # 2. Build dan Push Docker Image
+  build-and-push:
+    name: Build and Push Docker Image
+    needs: validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:staging
+            ${{ secrets.DOCKERHUB_USERNAME }}/sistem-surat:${{ github.sha }}
+          build-args: |
+            DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sistem_surat_test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 3. Deploy ke VPS Staging
+  deploy:
+    name: Deploy to VPS Staging
+    needs: build-and-push
+    runs-on: [self-hosted, vps-staging]
+
+    steps:
+      - name: Deploy Application
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        run: |
+          set -e
+
+          cd /var/www/docker-staging
+
+          # Login Docker Hub
+          echo "$DOCKERHUB_TOKEN" | docker login \
+            -u "$DOCKERHUB_USERNAME" --password-stdin
+
+          # Pull image berdasarkan commit SHA
+          docker compose -f docker-compose.staging.yml pull
+
+          # Update container
+          docker compose -f docker-compose.staging.yml up -d
+
+          # Jalankan Prisma migration
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.staging.yml exec -T web_app \
+              npx prisma migrate deploy; then
+>>>>>>> origin/dev
               break
             fi
 
             if [ "$attempt" -eq 30 ]; then
+<<<<<<< HEAD
               echo "Prisma migration gagal setelah 30 percobaan."
               exit 1
             fi
@@ -95,6 +214,20 @@ jobs:
             web_app npm run seed
 
           # 11. Bersihkan dangling images
+=======
+              echo "Prisma migration failed."
+              exit 1
+            fi
+
+            echo "Waiting for database... ($attempt/30)"
+            sleep 2
+          done
+
+          # Jalankan seed
+          docker compose -f docker-compose.staging.yml exec -T web_app npm run seed
+
+          # Bersihkan dangling images
+>>>>>>> origin/dev
           docker image prune -f
 
           echo "Staging deployment berhasil!"
