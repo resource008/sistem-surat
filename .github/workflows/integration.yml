@@ -1,5 +1,5 @@
 
-name: CI - Validate and Build
+name: Validasi Code
 
 on:
   push:
